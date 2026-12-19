@@ -1,0 +1,503 @@
+diff --git a/package/kernel/linux/modules/lib.mk b/package/kernel/linux/modules/lib.mk
+index 9326f57302..5d6de2ab2f 100644
+--- a/package/kernel/linux/modules/lib.mk
++++ b/package/kernel/linux/modules/lib.mk
+@@ -234,10 +234,10 @@ define KernelPackage/lib-xor
+   TITLE:=XOR blocks algorithm support
+   HIDDEN:=1
+   KCONFIG:=CONFIG_XOR_BLOCKS
+-ifneq ($(wildcard $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon.ko),)
++ifneq ($(wildcard $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon-arm64.ko),)
+   FILES:= \
+     $(LINUX_DIR)/crypto/xor.ko \
+-    $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon.ko
++    $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon-arm64.ko
+   AUTOLOAD:=$(call AutoProbe,xor-neon xor)
+ else
+   FILES:=$(LINUX_DIR)/crypto/xor.ko
+diff --git a/target/linux/realtek/patches-6.18/043-v7.4-i2c-rtl9300-set-sda_num-before-registering-adapters.patch b/target/linux/realtek/patches-6.18/043-v7.4-i2c-rtl9300-set-sda_num-before-registering-adapters.patch
+deleted file mode 100644
+index 88e47ef5cb..0000000000
+--- a/target/linux/realtek/patches-6.18/043-v7.4-i2c-rtl9300-set-sda_num-before-registering-adapters.patch
++++ /dev/null
+@@ -1,55 +0,0 @@
+-From 956c5bf1c83eb222b603187cf5ded87215db7cf5 Mon Sep 17 00:00:00 2001
+-From: Stephen Howell <howels@allthatwemight.be>
+-Date: Sun, 29 Nov 2026 20:00:00 +0000
+-Subject: i2c: rtl9300: set sda_num before registering adapters
+-
+-rtl9300_i2c_probe() sets i2c->sda_num to 0xff after
+-devm_i2c_add_adapter(). Registering an adapter probes the client drivers
+-that are already registered, so their first transfers run before the
+-assignment. sda_num is still 0 from the zeroed allocation at that point.
+-
+-For a client on SDA 0, rtl9300_i2c_config_chan() sees
+-i2c->sda_num == chan->sda_num and returns before it programs the clock,
+-the SDA and SCL selection and the SDA output selection. The controller
+-stays unconfigured and the transfer fails with -EIO.
+-
+-Observed on an RTL9311 board with a built-in pca953x expander on SDA 0.
+-Its first transfer failed with -EIO, and the expander stayed unbound
+-until it was bound again from userspace.
+-
+-Set sda_num to 0xff at allocation and drop the later assignment. No
+-other code relies on the value before the adapters are registered.
+-
+-Fixes: c366be720235 ("i2c: Add driver for the RTL9300 I2C controller")
+-Signed-off-by: Stephen Howell <howels@allthatwemight.be>
+-Cc: <stable@vger.kernel.org> # v6.13+
+-Reviewed-by: Chris Packham <chris.packham@alliedtelesis.co.nz>
+-Signed-off-by: Andi Shyti <andi.shyti@kernel.org>
+-Link: https://patch.msgid.link/CAFfD0u3qvKpSntMzhLqs-K9ppoUbFNkxG1gVUX8NBqYvpvpv8g@mail.gmail.com
+----
+- drivers/i2c/busses/i2c-rtl9300.c | 7 ++++++-
+- 1 file changed, 6 insertions(+), 1 deletion(-)
+-
+---- a/drivers/i2c/busses/i2c-rtl9300.c
+-+++ b/drivers/i2c/busses/i2c-rtl9300.c
+-@@ -479,6 +479,12 @@ static int rtl9300_i2c_probe(struct plat
+- 	if (!i2c)
+- 		return -ENOMEM;
+- 
+-+	/*
+-+	 * No channel is configured yet. Adapter registration probes the client
+-+	 * drivers, and their first transfers must configure the controller.
+-+	 */
+-+	i2c->sda_num = 0xff;
+-+
+- 	i2c->regmap = syscon_node_to_regmap(dev->parent->of_node);
+- 	if (IS_ERR(i2c->regmap))
+- 		return PTR_ERR(i2c->regmap);
+-@@ -550,7 +556,6 @@ static int rtl9300_i2c_probe(struct plat
+- 		if (ret)
+- 			return ret;
+- 	}
+--	i2c->sda_num = 0xff;
+- 
+- 	ret = drv_data->misc_init(i2c);
+- 	if (ret)
+diff --git a/target/linux/mvebu/patches-6.18/701-phy-mvebu-a3700-comphy-guard-polarity-argument.patch b/target/linux/mvebu/patches-6.18/701-phy-mvebu-a3700-comphy-guard-polarity-argument.patch
+deleted file mode 100644
+index 661e335e7f..0000000000
+--- a/target/linux/mvebu/patches-6.18/701-phy-mvebu-a3700-comphy-guard-polarity-argument.patch
++++ /dev/null
+@@ -1,32 +0,0 @@
+-From 6883d0047f17e58625b231d8ea7af5d30b14300e Mon Sep 17 00:00:00 2001
+-From: Štěpán Dalecký <daleckystepan@gmail.com>
+-Date: Thu, 1 Oct 2026 14:21:10 +0200
+-Subject: [PATCH] phy: marvell: a3700: check argument count before reading polarity
+-
+-The Armada 3700 COMPHY nodes use #phy-cells = <1>. The translator
+-unconditionally reads args[1] to configure TX and RX polarity, although
+-the phandle parser only initializes the supplied argument cells.
+-Consequently, one-cell PHY references can configure polarity from an
+-uninitialized argument slot.
+-
+-Default both polarity flags to false when the second argument is absent,
+-and preserve polarity selection for callers supplying two arguments.
+-
+-Signed-off-by: Štěpán Dalecký <daleckystepan@gmail.com>
+----
+- drivers/phy/marvell/phy-mvebu-a3700-comphy.c | 4 ++--
+- 1 file changed, 2 insertions(+), 2 deletions(-)
+-
+---- a/drivers/phy/marvell/phy-mvebu-a3700-comphy.c
+-+++ b/drivers/phy/marvell/phy-mvebu-a3700-comphy.c
+-@@ -1232,8 +1232,8 @@ static struct phy *mvebu_a3700_comphy_xl
+- 		return ERR_PTR(-EINVAL);
+- 	}
+- 
+--	lane->invert_tx = args->args[1] & BIT(0);
+--	lane->invert_rx = args->args[1] & BIT(1);
+-+	lane->invert_tx = args->args_count > 1 && (args->args[1] & BIT(0));
+-+	lane->invert_rx = args->args_count > 1 && (args->args[1] & BIT(1));
+- 
+- 	return phy;
+- }
+diff --git a/target/linux/bcm27xx/patches-6.18/950-0330-drivers-mmc-preallocate-a-block-for-SD-extension-reg.patch b/target/linux/bcm27xx/patches-6.18/950-0330-drivers-mmc-preallocate-a-block-for-SD-extension-reg.patch
+index 69f3ce5038..e60651da4e 100644
+--- a/target/linux/bcm27xx/patches-6.18/950-0330-drivers-mmc-preallocate-a-block-for-SD-extension-reg.patch
++++ b/target/linux/bcm27xx/patches-6.18/950-0330-drivers-mmc-preallocate-a-block-for-SD-extension-reg.patch
+@@ -34,7 +34,7 @@ Signed-off-by: Jonathan Bell <jonathan@raspberrypi.com>
+  	struct scatterlist sg;
+  	u8 *reg_buf;
+  
+--	reg_buf = kzalloc(512, GFP_KERNEL);
++-	reg_buf = kzalloc(512, GFP_NOIO);
+ -	if (!reg_buf)
+ -		return -ENOMEM;
+ +	reg_buf = card->ext_reg_buf;
+@@ -106,7 +106,7 @@ Signed-off-by: Jonathan Bell <jonathan@raspberrypi.com>
+  	if (!sd_cache_enabled(host))
+  		return 0;
+  
+--	reg_buf = kzalloc(512, GFP_KERNEL);
++-	reg_buf = kzalloc(512, GFP_NOIO);
+ -	if (!reg_buf)
+ -		return -ENOMEM;
+ +	reg_buf = card->ext_reg_buf;
+diff --git a/target/linux/bcm27xx/patches-6.18/950-0396-drivers-usb-xhci-set-HID-bit-in-streaming-endpoint-c.patch b/target/linux/bcm27xx/patches-6.18/950-0396-drivers-usb-xhci-set-HID-bit-in-streaming-endpoint-c.patch
+index 123cb5b4da..255a851473 100644
+--- a/target/linux/bcm27xx/patches-6.18/950-0396-drivers-usb-xhci-set-HID-bit-in-streaming-endpoint-c.patch
++++ b/target/linux/bcm27xx/patches-6.18/950-0396-drivers-usb-xhci-set-HID-bit-in-streaming-endpoint-c.patch
+@@ -48,7 +48,7 @@ Signed-off-by: Jonathan Bell <jonathan@raspberrypi.com>
+ @@ -456,6 +456,8 @@ struct xhci_ep_ctx {
+  #define CTX_TO_EP_MAXPSTREAMS(p)	(((p) & EP_MAXPSTREAMS_MASK) >> 10)
+  /* Endpoint is set up with a Linear Stream Array (vs. Secondary Stream Array) */
+- #define	EP_HAS_LSA		(1 << 15)
++ #define	EP_HAS_LSA		BIT(15)
+ +/* Host initiated data move disable in info2 */
+ +#define EP_HID			(1 << 7)
+  /* hosts with LEC=1 use bits 31:24 as ESIT high bits. */
+diff --git a/target/linux/bcm27xx/patches-6.18/950-0663-Partially-revert-ata-ahci-force-32-bit-DMA-for-JMicr.patch b/target/linux/bcm27xx/patches-6.18/950-0663-Partially-revert-ata-ahci-force-32-bit-DMA-for-JMicr.patch
+deleted file mode 100644
+index eb8ab3ab75..0000000000
+--- a/target/linux/bcm27xx/patches-6.18/950-0663-Partially-revert-ata-ahci-force-32-bit-DMA-for-JMicr.patch
++++ /dev/null
+@@ -1,36 +0,0 @@
+-From bb5a64adb1b761406d0e3b6570c3d2668e9198f8 Mon Sep 17 00:00:00 2001
+-From: Phil Elwell <phil@raspberrypi.com>
+-Date: Fri, 22 May 2026 13:36:02 +0100
+-Subject: [PATCH] Partially revert "ata: ahci: force 32-bit DMA for JMicron
+- JMB582/JMB585"
+-
+-This partially reverts commit 105c42566a550e2d05fc14f763216a8765ee5d0e.
+-
+-Between [1] and this partial reversion, all users of the JMB582/JMB585
+-on Raspberry Pi 5 have been forced to use the pcie-32bit-dma overlay.
+-
+-The reasoning behind the patch is either inherently flawed or does not
+-apply on a Pi 5, since all inbound memory accesses are by default above
+-4GB and yet seem to work.
+-
+-See: https://github.com/raspberrypi/linux/issues/7355
+-     https://forums.raspberrypi.com/viewtopic.php?p=2374573&sid=a9d90a55d42694d4f24bf03946e44a4f#p2374573
+-
+-Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+-
+-[1] commit 105c42566a55 ("ata: ahci: force 32-bit DMA for JMicron JMB582/JMB585")
+----
+- drivers/ata/ahci.c | 2 +-
+- 1 file changed, 1 insertion(+), 1 deletion(-)
+-
+---- a/drivers/ata/ahci.c
+-+++ b/drivers/ata/ahci.c
+-@@ -216,7 +216,7 @@ static const struct ata_port_info ahci_p
+- 	/* JMicron JMB582/585: 64-bit DMA is broken, force 32-bit */
+- 	[board_ahci_jmb585] = {
+- 		AHCI_HFLAGS	(AHCI_HFLAG_IGN_IRQ_IF_ERR |
+--				 AHCI_HFLAG_32BIT_ONLY),
+-+				 0*AHCI_HFLAG_32BIT_ONLY),
+- 		.flags		= AHCI_FLAG_COMMON,
+- 		.pio_mask	= ATA_PIO4,
+- 		.udma_mask	= ATA_UDMA6,
+diff --git a/target/linux/bcm27xx/patches-6.18/950-1026-drm-v3d-Refcount-v3d_stats.patch b/target/linux/bcm27xx/patches-6.18/950-1026-drm-v3d-Refcount-v3d_stats.patch
+index 5d87893b2c..4c1c9cf597 100644
+--- a/target/linux/bcm27xx/patches-6.18/950-1026-drm-v3d-Refcount-v3d_stats.patch
++++ b/target/linux/bcm27xx/patches-6.18/950-1026-drm-v3d-Refcount-v3d_stats.patch
+@@ -112,9 +112,9 @@ Signed-off-by: Maíra Canal <mcanal@igalia.com>
+  	/* Per-fd reset counter, must be incremented when a job submitted
+  	 * by this fd causes a GPU reset. It must be protected by
+ @@ -638,10 +640,23 @@ void v3d_timestamp_query_info_free(struc
+- 				   unsigned int count);
+- void v3d_performance_query_info_free(struct v3d_performance_query_info *query_info,
+- 				     unsigned int count);
++ /* v3d_sched.c */
++ void v3d_timestamp_query_info_free(struct v3d_timestamp_query_info *query_info);
++ void v3d_performance_query_info_free(struct v3d_performance_query_info *query_info);
+ +struct v3d_stats *v3d_stats_alloc(void);
+ +void v3d_stats_release(struct kref *refcount);
+  void v3d_job_update_stats(struct v3d_job *job, enum v3d_queue q);
+diff --git a/target/linux/generic/backport-6.18/736-v7.4-net-ethernet-mtk_eth_soc-reset-dma_addr-for-every-RX.patch b/target/linux/generic/backport-6.18/736-v7.4-net-ethernet-mtk_eth_soc-reset-dma_addr-for-every-RX.patch
+deleted file mode 100644
+index 3b786403aa..0000000000
+--- a/target/linux/generic/backport-6.18/736-v7.4-net-ethernet-mtk_eth_soc-reset-dma_addr-for-every-RX.patch
++++ /dev/null
+@@ -1,78 +0,0 @@
+-From 62a62abea3150f4ada4bda942e5b520a3c54dad1 Mon Sep 17 00:00:00 2001
+-From: Sandeep Haemoon <sandeeph@loljews.com>
+-Date: Tue, 1 Dec 2026 01:16:10 +0200
+-Subject: [PATCH] net: ethernet: mtk_eth_soc: reset dma_addr for every RX
+-
+-mtk_poll_rx() keeps one dma_addr_t across the whole poll loop and only
+-refreshes it when a replacement buffer was mapped for the descriptor
+-being processed.  The paths that jump straight to release_desc (no
+-netdev for the source port, MTK_RESETTING set, or a refill allocation
+-failure) re-arm the descriptor with the buffer it still holds.  The
+-address written back must therefore come from the descriptor's own
+-rxd2, and the release path relies on dma_addr being DMA_MAPPING_ERROR
+-to select those bits.
+-
+-The declaration was moved to function scope and initialised to
+-DMA_MAPPING_ERROR by commit e10a35abb3da ("net: ethernet: mtk_eth_soc:
+-fix uninitialized variable"), which also added the first check for
+-that sentinel on the release path.  The check was later replaced with
+-the FIELD_GET(rxd2) fallback below by commit 6e0490fc36cd ("net:
+-ethernet: mtk_eth_soc: fix SER panic with 4GB+ RAM").  Because the
+-sentinel is
+-only still true before the first successful mapping in a poll, that
+-fallback has only ever been taken before that point.  From the
+-second iteration on, the previous descriptor's high address bits are
+-combined with the current descriptor's low bits in rxd1.  With
+-MTK_36BIT_DMA and DRAM above 4 GiB the hardware then DMAs the next
+-frame into kernel memory the driver does not own, silently corrupting
+-it, and the driver passes the stale contents of the untouched buffer up
+-the stack.  mtk_rx_clean() unmaps the same mismatched address during a
+-SER, which is the panic that commit was fixing.
+-
+-Eugene Markus reports that on an MT7988 board with 8 GiB of RAM,
+-misdirected frames corrupted page-cache and page-table pages.
+-
+-Reset dma_addr to DMA_MAPPING_ERROR at the start of every iteration,
+-so a descriptor that is released without a new mapping keeps its own
+-address bits.
+-
+-This change depends on the FIELD_GET(rxd2) fallback, so that commit or
+-its stable backport has to be present: on a tree without it the
+-release path would clear the high bits instead of preserving them.
+-
+-Fixes: 2d75891ebc09 ("net: ethernet: mtk_eth_soc: support 36-bit DMA addressing on MT7988")
+-Cc: stable@vger.kernel.org
+-Reported-by: Eugene Markus <eugene@fiftyone-percent.net>
+-Link: https://lore.kernel.org/all/17e86b6f-25af-43fc-b0ca-a0eb982e6cf4@fiftyone-percent.net/
+-Tested-by: Eugene Markus <eugene@fiftyone-percent.net>
+-Signed-off-by: Sandeep Haemoon <sandeeph@loljews.com>
+-Link: https://patch.msgid.link/patch-d7f0fb2678768cc97f1e9fb7ff0a27b5@loljews.com
+-Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+----
+- drivers/net/ethernet/mediatek/mtk_eth_soc.c | 8 +++++++-
+- 1 file changed, 7 insertions(+), 1 deletion(-)
+-
+---- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-+++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -2209,7 +2209,7 @@ static int mtk_poll_rx(struct napi_struc
+- 	u8 *data, *new_data;
+- 	struct mtk_rx_dma_v2 *rxd, trxd;
+- 	int done = 0, bytes = 0;
+--	dma_addr_t dma_addr = DMA_MAPPING_ERROR;
+-+	dma_addr_t dma_addr;
+- 	int ppe_idx = 0;
+- 
+- 	while (done < budget) {
+-@@ -2218,6 +2218,12 @@ static int mtk_poll_rx(struct napi_struc
+- 		u32 hash, reason;
+- 		int mac = 0;
+- 
+-+		/* The release paths below hand the descriptor back with the
+-+		 * buffer it still holds, so only overwrite its address when
+-+		 * a new buffer was actually mapped for it.
+-+		 */
+-+		dma_addr = DMA_MAPPING_ERROR;
+-+
+- 		ring = mtk_get_rx_ring(eth);
+- 		if (unlikely(!ring))
+- 			goto rx_done;
+diff --git a/target/linux/generic/backport-6.18/856-02-v7.3-xhci-prevent-endpoint-recovery-after-roothub-disconnect.patch b/target/linux/generic/backport-6.18/856-02-v7.3-xhci-prevent-endpoint-recovery-after-roothub-disconnect.patch
+deleted file mode 100644
+index 04d61f63f7..0000000000
+--- a/target/linux/generic/backport-6.18/856-02-v7.3-xhci-prevent-endpoint-recovery-after-roothub-disconnect.patch
++++ /dev/null
+@@ -1,70 +0,0 @@
+-From 042aad8d0db6607ac9789fc43b6221909bd6a3bc Mon Sep 17 00:00:00 2001
+-From: Mathias Nyman <mathias.nyman@linux.intel.com>
+-Date: Thu, 6 Aug 2026 17:21:00 +0300
+-Subject: [PATCH 2/3] xhci: prevent endpoint recovery after roothub disconnect
+-
+-Prevent transfer retry and endpoint recovery if the device or its parent
+-disconnected from the roothub. Just like link error case.
+-
+-There is a suspicion some xHC controllers may stop processing endpoint
+-related commands after the last USB device disconnects from the host.
+-
+-Disconnect often causes transaction errors, xhci driver tries to (soft)
+-reset and restart the endpoint to recover it.
+-Hub driver again will cancel all pending URBs once disconnect is detected,
+-stopping the endpoint right after (soft) reset restarted it.
+-xHC controller sometimes fail to complete the stop endpoint command,
+-leading to driver timing out, and tearing down xhci
+-
+-Prevent extra endpoint (soft) reset after xhci driver is aware of the
+-parent roothub port disconnect.
+-
+-Tested-by: Xu Rao <raoxu@uniontech.com>
+-Signed-off-by: Mathias Nyman <mathias.nyman@linux.intel.com>
+-Link: https://patch.msgid.link/20260806142113.2436238-5-mathias.nyman@linux.intel.com
+-Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+----
+---- a/drivers/usb/host/xhci.h
+-+++ b/drivers/usb/host/xhci.h
+-@@ -1462,6 +1462,7 @@ struct xhci_port {
+- 	struct xhci_hub		*rhub;
+- 	struct xhci_port_cap	*port_cap;
+- 	unsigned int		link_inactive:1;
+-+	unsigned int		connected:1;
+- 	unsigned int		lpm_incapable:1;
+- 	unsigned long		resume_timestamp;
+- 	bool			rexit_active;
+---- a/drivers/usb/host/xhci-ring.c
+-+++ b/drivers/usb/host/xhci-ring.c
+-@@ -1001,14 +1001,16 @@ static int xhci_handle_halted_endpoint(s
+- 				struct xhci_td *td,
+- 				enum xhci_ep_reset_type reset_type)
+- {
+-+	struct xhci_port *rhub_port = ep->vdev->rhub_port;
+- 	unsigned int slot_id = ep->vdev->slot_id;
+- 	int err;
+- 
+- 	/*
+--	 * Avoid resetting endpoint if link is inactive. Can cause host hang.
+--	 * Device will be reset soon to recover the link so don't do anything
+-+	 * Avoid resetting endpoint if link is inactive or device disonnected.
+-+	 * Can cause host hang.
+-+	 * Device will be reset to recover an inactive link, so don't do anything
+- 	 */
+--	if (ep->vdev->rhub_port->link_inactive)
+-+	if (rhub_port->link_inactive || !rhub_port->connected)
+- 		return -ENODEV;
+- 
+- 	/* add td to cancelled list and let reset ep handler take care of it */
+-@@ -2068,8 +2070,10 @@ static void handle_port_status(struct xh
+- 	 * Tag broken links to avoid retries while hub driver sorts it out.
+- 	 * Link status is not relible while port is in reset.
+- 	 */
+--	if (!(portsc & PORT_RESET))
+-+	if (!(portsc & PORT_RESET)) {
+- 		port->link_inactive = (pls == XDEV_INACTIVE);
+-+		port->connected = !!(portsc & PORT_CONNECT);
+-+	}
+- 
+- 	if ((portsc & PORT_PLC) && (portsc & PORT_PLS_MASK) == XDEV_RESUME) {
+- 		xhci_dbg(xhci, "port resume event for port %d\n", port_id);
+diff --git a/target/linux/generic/backport-6.18/856-03-v7.3-xhci-avoid-xhc-endpoint-changes-after-disconnect-or-link-error.patch b/target/linux/generic/backport-6.18/856-03-v7.3-xhci-avoid-xhc-endpoint-changes-after-disconnect-or-link-error.patch
+deleted file mode 100644
+index b5256b8ecf..0000000000
+--- a/target/linux/generic/backport-6.18/856-03-v7.3-xhci-avoid-xhc-endpoint-changes-after-disconnect-or-link-error.patch
++++ /dev/null
+@@ -1,118 +0,0 @@
+-From 7e0ef4332ed9b70309fa1f22ec26a8c3c63686ea Mon Sep 17 00:00:00 2001
+-From: Mathias Nyman <mathias.nyman@linux.intel.com>
+-Date: Thu, 6 Aug 2026 17:21:01 +0300
+-Subject: [PATCH 3/3] xhci: avoid xHC endpoint changes after disconnect or link
+- error.
+-
+-Avoid all extra endpoint state changes after the roothub link
+-is lost due to disconnect or link error, and endpoint is known
+-to be in a non-running state.
+-
+-Rapid endpoint state changes involving endpoint reset, restart, and
+-stopping the endpoint have caused xHC failures to complete stop
+-endpoint command. xhci driver sees this as a fatal flaw and tears
+-down xhci.
+-
+-These endpoint state changes are normally part of recovery from
+-transaction errors or URB cancel.
+-In this case recovery is not needed.
+-
+-Add an endpoint state called EP_DROP_PENDING.
+-Set ep->ep_state |= EP_DROP_PENDING when an endpoint is found in a
+-halted or stopped non-running state, and the roothub link is
+-lost. Prevent endpoint from restarting.
+-
+-URB cancel doesn't need to stop the endpoint if EP_DROP_PENDONG is set.
+-URBs can be given back directly.
+-Endpoint is, and will remain stopped until it's dropped.
+-
+-Tested-by: Xu Rao <raoxu@uniontech.com>
+-Signed-off-by: Mathias Nyman <mathias.nyman@linux.intel.com>
+-Link: https://patch.msgid.link/20260806142113.2436238-6-mathias.nyman@linux.intel.com
+-Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+-
+-Backported to 6.18: context only. This tree predates the BIT()
+-conversion of the endpoint state flags. No functional change from
+-upstream.
+----
+---- a/drivers/usb/host/xhci.c
+-+++ b/drivers/usb/host/xhci.c
+-@@ -1862,7 +1862,7 @@ static int xhci_urb_dequeue(struct usb_h
+- 	}
+- 
+- 	/* In this case no commands are pending but the endpoint is stopped */
+--	if (ep->ep_state & EP_CLEARING_TT) {
+-+	if (ep->ep_state & (EP_CLEARING_TT | EP_DROP_PENDING)) {
+- 		/* and cancelled TDs can be given back right away */
+- 		xhci_dbg(xhci, "Invalidating TDs instantly on slot %d ep %d in state 0x%x\n",
+- 				urb->dev->slot_id, ep_index, ep->ep_state);
+-@@ -4092,6 +4092,9 @@ static int xhci_discover_or_reset_device
+- 	ret = 0;
+- 
+- command_cleanup:
+-+	for (i = 0; i < EP_CTX_PER_DEV; i++)
+-+		virt_dev->eps[i].ep_state &= ~EP_DROP_PENDING;
+-+
+- 	xhci_free_command(xhci, reset_device_cmd);
+- 	return ret;
+- }
+---- a/drivers/usb/host/xhci.h
+-+++ b/drivers/usb/host/xhci.h
+-@@ -665,6 +665,7 @@ struct xhci_virt_ep {
+- #define EP_SOFT_CLEAR_TOGGLE	(1 << 7)
+- /* usb_hub_clear_tt_buffer is in progress */
+- #define EP_CLEARING_TT		(1 << 8)
+-+#define EP_DROP_PENDING		(1 << 9) /* port disconnect or link error, don't restart */
+- 	/* ----  Related to URB cancellation ---- */
+- 	struct list_head	cancelled_td_list;
+- 	struct xhci_hcd		*xhci;
+---- a/drivers/usb/host/xhci-ring.c
+-+++ b/drivers/usb/host/xhci-ring.c
+-@@ -560,8 +560,8 @@ void xhci_ring_ep_doorbell(struct xhci_h
+- 	 * pointer command pending because the device can choose to start any
+- 	 * stream once the endpoint is on the HW schedule.
+- 	 */
+--	if ((ep_state & EP_STOP_CMD_PENDING) || (ep_state & SET_DEQ_PENDING) ||
+--	    (ep_state & EP_HALTED) || (ep_state & EP_CLEARING_TT))
+-+	if (ep_state & (EP_STOP_CMD_PENDING | SET_DEQ_PENDING | EP_HALTED |
+-+			EP_CLEARING_TT | EP_DROP_PENDING))
+- 		return;
+- 
+- 	trace_xhci_ring_ep_doorbell(slot_id, DB_VALUE(ep_index, stream_id));
+-@@ -1010,8 +1010,10 @@ static int xhci_handle_halted_endpoint(s
+- 	 * Can cause host hang.
+- 	 * Device will be reset to recover an inactive link, so don't do anything
+- 	 */
+--	if (rhub_port->link_inactive || !rhub_port->connected)
+-+	if (rhub_port->link_inactive || !rhub_port->connected) {
+-+		ep->ep_state |= EP_DROP_PENDING;
+- 		return -ENODEV;
+-+	}
+- 
+- 	/* add td to cancelled list and let reset ep handler take care of it */
+- 	if (reset_type == EP_HARD_RESET) {
+-@@ -1081,6 +1083,13 @@ static int xhci_invalidate_cancelled_tds
+- 				  td->urb, td->urb->stream_id);
+- 			continue;
+- 		}
+-+
+-+		/* device disconnected or link error, ep will be dropped */
+-+		if (ep->ep_state & EP_DROP_PENDING) {
+-+			td->cancel_status = TD_CLEARED;
+-+			continue;
+-+		}
+-+
+- 		/*
+- 		 * If a ring stopped on the TD we need to cancel then we have to
+- 		 * move the xHC endpoint ring dequeue pointer past this TD.
+-@@ -1311,6 +1320,10 @@ reset_done:
+- 		}
+- 	}
+- 
+-+	/* link is inactive or disconnected, ep is not running and shouldn't be restarted */
+-+	if (ep->vdev->rhub_port->link_inactive || !ep->vdev->rhub_port->connected)
+-+		ep->ep_state |= EP_DROP_PENDING;
+-+
+- 	/* will queue a set TR deq if stopped on a cancelled, uncleared TD */
+- 	xhci_invalidate_cancelled_tds(ep);
+- 	ep->ep_state &= ~EP_STOP_CMD_PENDING;
+diff --git a/target/linux/generic/kernel-6.18 b/target/linux/generic/kernel-6.18
+index 3d5f0e5bc2..dc71659106 100644
+--- a/target/linux/generic/kernel-6.18
++++ b/target/linux/generic/kernel-6.18
+@@ -1,2 +1,2 @@
+-LINUX_VERSION-6.18 = .68
+-LINUX_KERNEL_HASH-6.18.68 = 9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b
++LINUX_VERSION-6.18 = .69
++LINUX_KERNEL_HASH-6.18.69 = 4b1257e40aa5c06d4681b463e7190a0ae1b4e4706eceb990e56f837862167e34
