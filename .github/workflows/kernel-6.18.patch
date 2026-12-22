@@ -1,0 +1,468 @@
+diff --git a/target/linux/bcm27xx/patches-6.18/950-0484-mmc-bcm2835-Add-downstream-overclocking-support.patch b/target/linux/bcm27xx/patches-6.18/950-0484-mmc-bcm2835-Add-downstream-overclocking-support.patch
+index 33a14b9880..a9985381fd 100644
+--- a/target/linux/bcm27xx/patches-6.18/950-0484-mmc-bcm2835-Add-downstream-overclocking-support.patch
++++ b/target/linux/bcm27xx/patches-6.18/950-0484-mmc-bcm2835-Add-downstream-overclocking-support.patch
+@@ -25,6 +25,8 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+  drivers/mmc/host/bcm2835.c | 169 +++++++++++++++++++++++++++++++------
+  1 file changed, 143 insertions(+), 26 deletions(-)
+ 
++diff --git a/drivers/mmc/host/bcm2835.c b/drivers/mmc/host/bcm2835.c
++index a4b0ecb70a7a9..e1937c34c7a56 100644
+ --- a/drivers/mmc/host/bcm2835.c
+ +++ b/drivers/mmc/host/bcm2835.c
+ @@ -49,6 +49,8 @@
+@@ -39,7 +41,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+ @@ -188,6 +190,14 @@ struct bcm2835_host {
+  	struct page		*drain_page;
+  	u32			drain_offset;
+- 	bool			use_dma;
++ 	struct device		*dma_dev;
+ +
+ +	/* Downstream additions */
+ +	struct rpi_firmware	*fw;
+@@ -51,7 +53,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+  };
+  
+  static void bcm2835_dumpcmd(struct bcm2835_host *host, struct mmc_command *cmd,
+-@@ -242,8 +252,11 @@ static void bcm2835_dumpregs(struct bcm2
++@@ -242,8 +252,11 @@ static void bcm2835_dumpregs(struct bcm2835_host *host)
+  
+  static void bcm2835_reset_internal(struct bcm2835_host *host)
+  {
+@@ -63,7 +65,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+  	writel(SDVDD_POWER_OFF, host->ioaddr + SDVDD);
+  	writel(0, host->ioaddr + SDCMD);
+  	writel(0, host->ioaddr + SDARG);
+-@@ -264,9 +277,8 @@ static void bcm2835_reset_internal(struc
++@@ -264,9 +277,8 @@ static void bcm2835_reset_internal(struct bcm2835_host *host)
+  	msleep(20);
+  	writel(SDVDD_POWER_ON, host->ioaddr + SDVDD);
+  	msleep(20);
+@@ -74,7 +76,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+  }
+  
+  static void bcm2835_reset(struct mmc_host *mmc)
+-@@ -597,6 +609,25 @@ static void bcm2835_finish_request(struc
++@@ -606,6 +618,25 @@ static void bcm2835_finish_request(struct bcm2835_host *host)
+  
+  	mrq = host->mrq;
+  
+@@ -100,7 +102,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+  	host->mrq = NULL;
+  	host->cmd = NULL;
+  	host->data = NULL;
+-@@ -1093,8 +1124,13 @@ static void bcm2835_dma_complete_work(st
++@@ -1102,8 +1133,13 @@ static void bcm2835_dma_complete_work(struct work_struct *work)
+  static void bcm2835_set_clock(struct bcm2835_host *host, unsigned int clock)
+  {
+  	struct mmc_host *mmc = mmc_from_priv(host);
+@@ -112,9 +114,9 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+ +		clock = host->overclock_50 * MHZ + (MHZ - 1);
+ +
+  	/* The SDCDIV register has 11 bits, and holds (div - 2).  But
+- 	 * in data mode the max is 50MHz wihout a minimum, and only
++ 	 * in data mode the max is 50MHz without a minimum, and only
+  	 * the bottom 3 bits are used. Since the switch over is
+-@@ -1116,38 +1152,78 @@ static void bcm2835_set_clock(struct bcm
++@@ -1125,38 +1161,78 @@ static void bcm2835_set_clock(struct bcm2835_host *host, unsigned int clock)
+  	 * clock divisor at all times.
+  	 */
+  
+@@ -214,7 +216,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+  }
+  
+  static void bcm2835_request(struct mmc_host *mmc, struct mmc_request *mrq)
+-@@ -1177,6 +1253,9 @@ static void bcm2835_request(struct mmc_h
++@@ -1186,6 +1262,9 @@ static void bcm2835_request(struct mmc_host *mmc, struct mmc_request *mrq)
+  		return;
+  	}
+  
+@@ -224,27 +226,27 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+  	mutex_lock(&host->mutex);
+  
+  	WARN_ON(host->mrq);
+-@@ -1200,7 +1279,7 @@ static void bcm2835_request(struct mmc_h
++@@ -1209,7 +1288,7 @@ static void bcm2835_request(struct mmc_host *mmc, struct mmc_request *mrq)
+  		return;
+  	}
+  
+--	if (host->use_dma && mrq->data && (mrq->data->blocks > PIO_THRESHOLD))
+-+	if (host->use_dma && mrq->data && (mrq->data->blocks > host->pio_limit))
++-	if (host->dma_dev && mrq->data && (mrq->data->blocks > PIO_THRESHOLD))
+++	if (host->dma_dev && mrq->data && (mrq->data->blocks > host->pio_limit))
+  		bcm2835_prepare_dma(host, mrq->data);
+  
+  	host->use_sbc = !!mrq->sbc && host->mrq->data &&
+-@@ -1335,8 +1414,8 @@ static int bcm2835_add_host(struct bcm28
++@@ -1347,8 +1426,8 @@ static int bcm2835_add_host(struct bcm2835_host *host)
+  	}
+  
+  	pio_limit_string[0] = '\0';
+--	if (host->use_dma && (PIO_THRESHOLD > 0))
++-	if (host->dma_dev && (PIO_THRESHOLD > 0))
+ -		sprintf(pio_limit_string, " (>%d)", PIO_THRESHOLD);
+-+	if (host->use_dma && (host->pio_limit > 0))
+++	if (host->dma_dev && (host->pio_limit > 0))
+ +		sprintf(pio_limit_string, " (>%d)", host->pio_limit);
+  	dev_info(dev, "loaded - DMA %s%s\n",
+- 		 host->use_dma ? "enabled" : "disabled", pio_limit_string);
++ 		 host->dma_dev ? "enabled" : "disabled", pio_limit_string);
+  
+-@@ -1365,8 +1444,11 @@ static DEFINE_SIMPLE_DEV_PM_OPS(bcm2835_
++@@ -1377,8 +1456,11 @@ static DEFINE_SIMPLE_DEV_PM_OPS(bcm2835_pm_ops, bcm2835_suspend,
+  static int bcm2835_probe(struct platform_device *pdev)
+  {
+  	struct device *dev = &pdev->dev;
+@@ -256,7 +258,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+  	struct mmc_host *mmc;
+  	int ret;
+  
+-@@ -1387,6 +1469,23 @@ static int bcm2835_probe(struct platform
++@@ -1399,6 +1481,23 @@ static int bcm2835_probe(struct platform_device *pdev)
+  	}
+  
+  	host->phys_addr = iomem->start;
+@@ -280,7 +282,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+  
+  	host->dma_chan = NULL;
+  	host->dma_desc = NULL;
+-@@ -1402,6 +1501,24 @@ static int bcm2835_probe(struct platform
++@@ -1414,6 +1513,24 @@ static int bcm2835_probe(struct platform_device *pdev)
+  		/* Ignore errors to fall back to PIO mode */
+  	}
+  
+diff --git a/target/linux/bcm27xx/patches-6.18/950-0371-gpiolib-Override-gpiochip-numbers-with-DT-aliases.patch b/target/linux/bcm27xx/patches-6.18/950-0371-gpiolib-Override-gpiochip-numbers-with-DT-aliases.patch
+index 127f34a5fd..bdbb4b1781 100644
+--- a/target/linux/bcm27xx/patches-6.18/950-0371-gpiolib-Override-gpiochip-numbers-with-DT-aliases.patch
++++ b/target/linux/bcm27xx/patches-6.18/950-0371-gpiolib-Override-gpiochip-numbers-with-DT-aliases.patch
+@@ -34,7 +34,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+  	gc->gpiodev = gdev;
+  	gpiochip_set_data(gc, data);
+  
+--	ret = ida_alloc(&gpio_ida, GFP_KERNEL);
++-	ret = ida_alloc_max(&gpio_ida, GPIO_DEV_MAX - 1, GFP_KERNEL);
+ +	if (first_dynamic_gpiochip_num < 0) {
+ +		id = of_alias_get_highest_id("gpiochip");
+ +		first_dynamic_gpiochip_num = (id >= 0) ? (id + 1) : 0;
+diff --git a/target/linux/generic/backport-6.18/113-02-v7.3-watchdog-orion_wdt-Propagate-errors-from-optional-IR.patch b/target/linux/generic/backport-6.18/113-02-v7.3-watchdog-orion_wdt-Propagate-errors-from-optional-IR.patch
+deleted file mode 100644
+index d886400eee..0000000000
+--- a/target/linux/generic/backport-6.18/113-02-v7.3-watchdog-orion_wdt-Propagate-errors-from-optional-IR.patch
++++ /dev/null
+@@ -1,44 +0,0 @@
+-From 3bbbeb7fddf54a7d7116b2defe0a63a9b583c84e Mon Sep 17 00:00:00 2001
+-From: bui duc phuc <phucduc.bui@gmail.com>
+-Date: Mon, 10 Aug 2026 15:26:05 +0700
+-Subject: [PATCH] watchdog: orion_wdt: Propagate errors from optional IRQ
+- lookup
+-
+-platform_get_irq_optional() returns a positive IRQ number on success or
+-a negative error code on failure. For an optional IRQ, -ENXIO indicates
+-that no IRQ is available, while other errors should be propagated.
+-
+-Propagate errors such as -EPROBE_DEFER and -EINVAL instead of continuing
+-probe without the IRQ.
+-
+-Signed-off-by: bui duc phuc <phucduc.bui@gmail.com>
+-Link: https://lore.kernel.org/r/20260810082606.42623-1-phucduc.bui@gmail.com
+-Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+----
+- drivers/watchdog/orion_wdt.c | 8 ++++++++
+- 1 file changed, 8 insertions(+)
+-
+---- a/drivers/watchdog/orion_wdt.c
+-+++ b/drivers/watchdog/orion_wdt.c
+-@@ -606,6 +606,10 @@ static int orion_wdt_probe(struct platfo
+- 
+- 	/* Request the IRQ only after the watchdog is disabled */
+- 	irq = platform_get_irq_optional(pdev, 0);
+-+	if (irq < 0 && irq != -ENXIO) {
+-+		ret = irq;
+-+		goto disable_clk;
+-+	}
+- 	if (irq > 0) {
+- 		/*
+- 		 * Not all supported platforms specify an interrupt for the
+-@@ -619,6 +623,10 @@ static int orion_wdt_probe(struct platfo
+- 
+- 	/* Optional 2nd interrupt for pretimeout */
+- 	irq = platform_get_irq_optional(pdev, 1);
+-+	if (irq < 0 && irq != -ENXIO) {
+-+		ret = irq;
+-+		goto disable_clk;
+-+	}
+- 	if (irq > 0) {
+- 		orion_wdt_info.options |= WDIOF_PRETIMEOUT;
+- 		ret = devm_request_irq(&pdev->dev, irq, orion_wdt_pre_irq,
+diff --git a/target/linux/generic/backport-6.18/113-04-v7.4-watchdog-orion-clear-pending-timer-events-when-stopp.patch b/target/linux/generic/backport-6.18/113-04-v7.4-watchdog-orion-clear-pending-timer-events-when-stopp.patch
+deleted file mode 100644
+index 548a4a187c..0000000000
+--- a/target/linux/generic/backport-6.18/113-04-v7.4-watchdog-orion-clear-pending-timer-events-when-stopp.patch
++++ /dev/null
+@@ -1,145 +0,0 @@
+-From b09f9c53699d70057177b1692d1e44c8072b466b Mon Sep 17 00:00:00 2001
+-From: Rosen Penev <rosenp@gmail.com>
+-Date: Fri, 11 Dec 2026 14:16:00 -0800
+-Subject: [PATCH] watchdog: orion: clear pending timer events when stopping on
+- Armada
+-
+-On Armada SoCs the expiry and pretimeout interrupts are driven by the
+-WDT expired and TIMER1 bits of the timer events status register, and
+-nothing clears them while the watchdog is stopped. Probe stops a
+-watchdog that is not running and then requests both interrupts, so a
+-pending event left behind by an earlier user is delivered right away:
+-the expiry handler panics the machine, and the pretimeout handler
+-reports a pretimeout for a watchdog that is not even registered yet.
+-
+-Seen on a Linksys WRT3200ACM (Armada 385) by letting the watchdog
+-count down with reset output disabled, then loading the driver: the
+-expiry interrupt fired during probe and the board rebooted from the
+-panic. With a pending TIMER1 event, probe logged "watchdog0: pretimeout
+-event".
+-
+-Clear both bits in the Armada stop paths, so a stopped watchdog never
+-has an event pending and the interrupts are requested without one.
+-Only clear the TIMER1 bit when the pretimeout interrupt is in use, as is
+-already done for the TIMER1 enable bit.
+-
+-The stop paths disable TIMER1 only when WDIOF_PRETIMEOUT is set, but
+-probe set it after stopping the watchdog, so a TIMER1 left running was
+-not stopped and could raise a new event after its status was cleared.
+-Look up the pretimeout interrupt before stopping the watchdog, and still
+-request it afterwards.
+-
+-Fixes: 463f96e0cdac ("watchdog: orion: Add support for Armada 370 and Armada XP SoC")
+-Fixes: e07a4c79ca75 ("watchdog: orion_wdt: use timer1 as a pretimeout")
+-Cc: stable@vger.kernel.org
+-Signed-off-by: Rosen Penev <rosenp@gmail.com>
+-Link: https://patch.msgid.link/20261211221604.263555-2-rosenp@gmail.com
+-Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+-[6.18: adjust context, devm_kzalloc() is not yet converted by upstream
+- commit 4dd10fbbeb9c ("treewide: Convert devm_kmalloc() family to the
+- devm_kmalloc_obj() family")]
+----
+- drivers/watchdog/orion_wdt.c | 45 +++++++++++++++++++++++++-----------
+- 1 file changed, 31 insertions(+), 14 deletions(-)
+-
+---- a/drivers/watchdog/orion_wdt.c
+-+++ b/drivers/watchdog/orion_wdt.c
+-@@ -294,7 +294,7 @@ static int orion_stop(struct watchdog_de
+- static int armada375_stop(struct watchdog_device *wdt_dev)
+- {
+- 	struct orion_watchdog *dev = watchdog_get_drvdata(wdt_dev);
+--	u32 reg, mask;
+-+	u32 reg, mask, status;
+- 
+- 	/* Disable reset on watchdog */
+- 	atomic_io_modify(dev->rstout_mask, dev->data->rstout_mask_bit,
+-@@ -305,17 +305,23 @@ static int armada375_stop(struct watchdo
+- 
+- 	/* Disable watchdog timer */
+- 	mask = dev->data->wdt_enable_bit;
+--	if (wdt_dev->info->options & WDIOF_PRETIMEOUT)
+-+	status = WDT_A370_EXPIRED;
+-+	if (wdt_dev->info->options & WDIOF_PRETIMEOUT) {
+- 		mask |= TIMER1_ENABLE_BIT;
+-+		status |= TIMER1_STATUS_BIT;
+-+	}
+- 	atomic_io_modify(dev->reg + TIMER_CTRL, mask, 0);
+- 
+-+	/* Don't leave an expiry or pretimeout event pending */
+-+	atomic_io_modify(dev->reg + TIMER_A370_STATUS, status, 0);
+-+
+- 	return 0;
+- }
+- 
+- static int armada370_stop(struct watchdog_device *wdt_dev)
+- {
+- 	struct orion_watchdog *dev = watchdog_get_drvdata(wdt_dev);
+--	u32 reg, mask;
+-+	u32 reg, mask, status;
+- 
+- 	/* Disable reset on watchdog */
+- 	reg = readl(dev->rstout);
+-@@ -324,10 +330,16 @@ static int armada370_stop(struct watchdo
+- 
+- 	/* Disable watchdog timer */
+- 	mask = dev->data->wdt_enable_bit;
+--	if (wdt_dev->info->options & WDIOF_PRETIMEOUT)
+-+	status = WDT_A370_EXPIRED;
+-+	if (wdt_dev->info->options & WDIOF_PRETIMEOUT) {
+- 		mask |= TIMER1_ENABLE_BIT;
+-+		status |= TIMER1_STATUS_BIT;
+-+	}
+- 	atomic_io_modify(dev->reg + TIMER_CTRL, mask, 0);
+- 
+-+	/* Don't leave an expiry or pretimeout event pending */
+-+	atomic_io_modify(dev->reg + TIMER_A370_STATUS, status, 0);
+-+
+- 	return 0;
+- }
+- 
+-@@ -559,7 +571,7 @@ static int orion_wdt_probe(struct platfo
+- 	struct orion_watchdog *dev;
+- 	const struct of_device_id *match;
+- 	unsigned int wdt_max_duration;	/* (seconds) */
+--	int ret, irq;
+-+	int ret, irq, pre_irq;
+- 
+- 	dev = devm_kzalloc(&pdev->dev, sizeof(struct orion_watchdog),
+- 			   GFP_KERNEL);
+-@@ -597,6 +609,18 @@ static int orion_wdt_probe(struct platfo
+- 	watchdog_set_drvdata(&dev->wdt, dev);
+- 
+- 	/*
+-+	 * Optional 2nd interrupt for pretimeout. Look it up before stopping
+-+	 * the watchdog, so that the stop also stops TIMER1.
+-+	 */
+-+	pre_irq = platform_get_irq_optional(pdev, 1);
+-+	if (pre_irq < 0 && pre_irq != -ENXIO) {
+-+		ret = pre_irq;
+-+		goto disable_clk;
+-+	}
+-+	if (pre_irq > 0)
+-+		orion_wdt_info.options |= WDIOF_PRETIMEOUT;
+-+
+-+	/*
+- 	 * Let's make sure the watchdog is fully stopped, unless it's
+- 	 * explicitly enabled. This may be the case if the module was
+- 	 * removed and re-inserted, or if the bootloader explicitly
+-@@ -624,15 +648,8 @@ static int orion_wdt_probe(struct platfo
+- 			goto disable_clk;
+- 	}
+- 
+--	/* Optional 2nd interrupt for pretimeout */
+--	irq = platform_get_irq_optional(pdev, 1);
+--	if (irq < 0 && irq != -ENXIO) {
+--		ret = irq;
+--		goto disable_clk;
+--	}
+--	if (irq > 0) {
+--		orion_wdt_info.options |= WDIOF_PRETIMEOUT;
+--		ret = devm_request_irq(&pdev->dev, irq, orion_wdt_pre_irq,
+-+	if (pre_irq > 0) {
+-+		ret = devm_request_irq(&pdev->dev, pre_irq, orion_wdt_pre_irq,
+- 				       0, pdev->name, dev);
+- 		if (ret < 0)
+- 			goto disable_clk;
+diff --git a/target/linux/generic/backport-6.18/113-06-v7.4-watchdog-orion-apply-a-new-pretimeout-immediately.patch b/target/linux/generic/backport-6.18/113-06-v7.4-watchdog-orion-apply-a-new-pretimeout-immediately.patch
+deleted file mode 100644
+index ffceb32772..0000000000
+--- a/target/linux/generic/backport-6.18/113-06-v7.4-watchdog-orion-apply-a-new-pretimeout-immediately.patch
++++ /dev/null
+@@ -1,59 +0,0 @@
+-From 7bb1c1b302cace6c2373fc67a5643c52df631df0 Mon Sep 17 00:00:00 2001
+-From: Rosen Penev <rosenp@gmail.com>
+-Date: Fri, 11 Dec 2026 14:16:02 -0800
+-Subject: [PATCH] watchdog: orion: apply a new pretimeout immediately
+-
+-Without a set_pretimeout operation the core only records a new
+-pretimeout, and TIMER1 keeps counting towards the old one until the
+-next ping. On a Linksys WRT3200ACM, setting an 8 s pretimeout one
+-second after pinging with a 10 s timeout produced no pretimeout event
+-before the next ping, and setting the pretimeout back to 0 did not
+-cancel an event that was already counting down.
+-
+-The watchdog API only allows omitting set_pretimeout when the driver has
+-nothing to do but store the value, which is not the case here.
+-
+-Add set_pretimeout. The pretimeout counts from the last ping, so when
+-the watchdog is active restart both counters with a ping.
+-
+-Fixes: e07a4c79ca75 ("watchdog: orion_wdt: use timer1 as a pretimeout")
+-Cc: stable@vger.kernel.org
+-Signed-off-by: Rosen Penev <rosenp@gmail.com>
+-Link: https://patch.msgid.link/20261211221604.263555-4-rosenp@gmail.com
+-Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+----
+- drivers/watchdog/orion_wdt.c | 16 ++++++++++++++++
+- 1 file changed, 16 insertions(+)
+-
+---- a/drivers/watchdog/orion_wdt.c
+-+++ b/drivers/watchdog/orion_wdt.c
+-@@ -225,6 +225,21 @@ static int orion_wdt_ping(struct watchdo
+- 	return 0;
+- }
+- 
+-+static int orion_wdt_set_pretimeout(struct watchdog_device *wdt_dev,
+-+				    unsigned int pretimeout)
+-+{
+-+	wdt_dev->pretimeout = pretimeout;
+-+
+-+	/*
+-+	 * The pretimeout counts from the last ping, so restart both
+-+	 * counters to apply it now rather than at the next ping.
+-+	 */
+-+	if (watchdog_active(wdt_dev))
+-+		return orion_wdt_ping(wdt_dev);
+-+
+-+	return 0;
+-+}
+-+
+- static int armada375_start(struct watchdog_device *wdt_dev)
+- {
+- 	struct orion_watchdog *dev = watchdog_get_drvdata(wdt_dev);
+-@@ -424,6 +439,7 @@ static const struct watchdog_ops orion_w
+- 	.start = orion_wdt_start,
+- 	.stop = orion_wdt_stop,
+- 	.ping = orion_wdt_ping,
+-+	.set_pretimeout = orion_wdt_set_pretimeout,
+- 	.get_timeleft = orion_wdt_get_timeleft,
+- };
+- 
+diff --git a/target/linux/generic/kernel-6.18 b/target/linux/generic/kernel-6.18
+index fc72140e1b..3f947dea23 100644
+--- a/target/linux/generic/kernel-6.18
++++ b/target/linux/generic/kernel-6.18
+@@ -1,2 +1,2 @@
+-LINUX_VERSION-6.18 = .70
+-LINUX_KERNEL_HASH-6.18.70 = 92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c
++LINUX_VERSION-6.18 = .71
++LINUX_KERNEL_HASH-6.18.71 = 4c5e836ac138215a599a340bf92e1f89e14cece14dbce96236384c3a8a178ddb
+diff --git a/target/linux/realtek/patches-6.18/038-v7.4-watchdog-realtek_otto-do-not-sleep-in-the-restart-handler.patch b/target/linux/realtek/patches-6.18/038-v7.4-watchdog-realtek_otto-do-not-sleep-in-the-restart-handler.patch
+deleted file mode 100644
+index ba0ebdc962..0000000000
+--- a/target/linux/realtek/patches-6.18/038-v7.4-watchdog-realtek_otto-do-not-sleep-in-the-restart-handler.patch
++++ /dev/null
+@@ -1,41 +0,0 @@
+-From 88387e6152e90d4c8b06b67b2fa48cce66b8a252 Mon Sep 17 00:00:00 2001
+-From: Kazuki Shimizu <kazubu@jtime.net>
+-Date: Tue, 15 Dec 2026 00:35:11 +0900
+-Subject: [PATCH] watchdog: realtek_otto: do not sleep in the restart handler
+-
+-The restart handler runs after the other CPUs were stopped, with
+-preemption off. It calls disable_irq(), which may sleep.
+-
+-Since commit fcc1d0dabdb6 ("genirq: Add interrupt redirection
+-infrastructure"), synchronize_irq() calls irq_work_sync(). On an
+-architecture with no interrupt for irq_work, such as MIPS, that
+-function always calls synchronize_rcu(). The grace period cannot end
+-when the RCU kthread last ran on a CPU that is now stopped. The task
+-that restarts the system then sleeps for good, the watchdog is never
+-set to reset the SoC, and the system stays up with one idle CPU:
+-
+-  reboot: Restarting system
+-  rcu: INFO: rcu_sched detected stalls on CPUs/tasks:
+-  rcu: rcu_sched kthread starved for 6002 jiffies!
+-  rcu: RCU GP kthread last ran on offline CPU 1.
+-
+-Use disable_irq_nosync(). No other CPU can run the handler at this
+-point, so there is nothing to wait for.
+-
+-Fixes: 7d7267ae639d ("watchdog: Add Realtek Otto watchdog timer")
+-Cc: stable@vger.kernel.org
+-Signed-off-by: Kazuki Shimizu <kazubu@jtime.net>
+-Link: https://patch.msgid.link/20261214153511.874938-1-kazubu@jtime.net
+-Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+----
+---- a/drivers/watchdog/realtek_otto_wdt.c
+-+++ b/drivers/watchdog/realtek_otto_wdt.c
+-@@ -167,7 +167,7 @@ static int otto_wdt_restart(struct watch
+- 	u32 reset_mode;
+- 	u32 v;
+- 
+--	disable_irq(ctrl->irq_phase1);
+-+	disable_irq_nosync(ctrl->irq_phase1);
+- 
+- 	switch (reboot_mode) {
+- 	case REBOOT_SOFT:
