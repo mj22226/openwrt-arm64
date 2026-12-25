@@ -1,0 +1,207 @@
+name: Refresh kernel 6.18
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    name: Refresh (${{ matrix.target }}/${{ matrix.subtarget }})
+    runs-on: ubuntu-26.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: airoha, subtarget: en7523 }
+          - { target: apm821xx, subtarget: nand }
+          - { target: armsr, subtarget: armv8 }
+          # - { target: at91, subtarget: sam9x }
+          - { target: ath79, subtarget: generic }
+          - { target: bcm27xx, subtarget: bcm2712 }
+          - { target: bcm47xx, subtarget: generic }
+          - { target: bcm4908, subtarget: generic }
+          - { target: bcm53xx, subtarget: generic }
+          - { target: bmips, subtarget: bcm6368 }
+          - { target: d1, subtarget: generic }
+          - { target: econet, subtarget: en7528 }
+          - { target: exynos, subtarget: cortexa9 }
+          - { target: gemini, subtarget: generic }
+          - { target: imx, subtarget: cortexa53 }
+          - { target: ipq40xx, subtarget: generic }
+          - { target: ipq806x, subtarget: generic }
+          - { target: ixp4xx, subtarget: generic }
+          - { target: kirkwood, subtarget: generic }
+          - { target: lantiq, subtarget: xway }
+          - { target: layerscape, subtarget: armv7 }
+          # - { target: loongarch64, subtarget: generic }
+          # - { target: malta, subtarget: be64 }
+          - { target: mediatek, subtarget: filogic }
+          - { target: microchipsw, subtarget: lan969x }
+          - { target: mpc85xx, subtarget: p1010 }
+          - { target: mvebu, subtarget: cortexa9 }
+          # - { target: mxs, subtarget: generic }
+          - { target: octeon, subtarget: generic }
+          - { target: omap, subtarget: generic }
+          - { target: pistachio, subtarget: generic }
+          - { target: qoriq, subtarget: generic }
+          - { target: qualcommax, subtarget: ipq50xx }
+          - { target: qualcommbe, subtarget: ipq95xx }
+          - { target: ramips, subtarget: mt7620 }
+          - { target: realtek, subtarget: rtl838x }
+          - { target: rockchip, subtarget: armv8 }
+          - { target: sifiveu, subtarget: generic }
+          - { target: siflower, subtarget: sf21 }
+          - { target: starfive, subtarget: generic }
+          - { target: stm32, subtarget: stm32mp1 }
+          - { target: sunxi, subtarget: cortexa7 }
+          - { target: tegra, subtarget: generic }
+          - { target: uml, subtarget: generic }
+          - { target: x86, subtarget: "64", include_generic: true }
+          - { target: zynq, subtarget: generic }
+    steps:
+      - name: checkout
+        uses: actions/checkout@main
+        with:
+          fetch-depth: 1
+
+      - name: install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y subversion build-essential gettext python3-pyelftools python3-distutils-extra
+
+      - name: refresh kernel
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+          SUBTARGET: ${{ matrix.subtarget }}
+          INCLUDE_GENERIC: ${{ matrix.include_generic == true }}
+          ALLOW_FAIL: ${{ matrix.allow_fail == true }}
+        run: |
+          set -euo pipefail
+          gh release download openwrt-arm64 \
+            --repo mj22226/openwrt-arm64 \
+            --pattern "openwrt.tar.xz" \
+            --output - | tar -xJ
+          git config --global user.email "mj8263788@gmail.com"
+          git config --global user.name "Marty Jones"
+          cp -rf .github/workflows/rc.patch openwrt/
+          cp -rf .github/workflows/kernel-6.18.patch openwrt/
+          cd openwrt
+          git pull -q
+          git am rc.patch
+          git apply kernel-6.18.patch
+
+          cat > .config <<EOF
+          CONFIG_TARGET_${TARGET}=y
+          CONFIG_TARGET_${TARGET}_${SUBTARGET}=y
+          CONFIG_ALL_KMODS=y
+          CONFIG_EXPERIMENTAL=y
+          EOF
+          make defconfig
+
+          if [[ "$ALLOW_FAIL" == "true" ]]; then
+            make target/linux/{clean,refresh} -j"$(nproc)" V=s || true
+          else
+            make target/linux/{clean,refresh} -j"$(nproc)" V=s
+          fi
+
+          # Only stage target/linux/generic for the designated target
+          if [[ "$INCLUDE_GENERIC" == "true" ]]; then
+            git add -A target/linux/generic package/kernel/linux "target/linux/${TARGET}"
+          else
+            git add -A "target/linux/${TARGET}"
+          fi
+
+          git diff --cached --binary > "${GITHUB_WORKSPACE}/part-${TARGET}-${SUBTARGET}.patch"
+
+      - name: upload target patch
+        uses: actions/upload-artifact@main
+        with:
+          name: patch-${{ matrix.target }}-${{ matrix.subtarget }}
+          path: part-${{ matrix.target }}-${{ matrix.subtarget }}.patch
+          if-no-files-found: warn
+
+  publish:
+    name: Combine & publish release
+    needs: refresh
+    runs-on: ubuntu-26.04-arm
+    steps:
+      - name: checkout
+        uses: actions/checkout@main
+        with:
+          fetch-depth: 1
+
+      - name: download target patches
+        uses: actions/download-artifact@main
+        with:
+          pattern: patch-*
+          path: parts
+          merge-multiple: true
+
+      - name: generate combined kernel patch
+        id: gen_patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global user.email "mj8263788@gmail.com"
+          git config --global user.name "Marty Jones"
+          git clone https://github.com/openwrt/openwrt.git
+          cp -rf .github/workflows/rc.patch openwrt/
+          cd openwrt
+          git pull -q
+          git am rc.patch
+
+          shopt -s nullglob
+          for p in "${GITHUB_WORKSPACE}"/parts/part-*.patch; do
+            if [[ -s "$p" ]]; then
+              git apply "$p"
+            fi
+          done
+
+          kver=""
+          for f in target/linux/generic/kernel-6.18 include/kernel-6.18 include/kernel-version.mk; do
+            if [[ -f "$f" ]]; then
+              kver="$(sed -n 's/^LINUX_VERSION-6\.18[[:space:]]*=[[:space:]]*\.//p' "$f" | head -n1)"
+              [[ -n "$kver" ]] && break
+            fi
+          done
+          if [[ -n "$kver" ]]; then
+            patch_name="kernel-6.18.${kver}.patch"
+            commit_msg="kernel: Linux 6.18.${kver}"
+            commit_description="Changelog: https://cdn.kernel.org/pub/linux/kernel/v6.x/ChangeLog-6.18.${kver}"
+            rc_version="- 6.18.${kver}-rc1: https://lore.kernel.org/all/20261221155103.306125005@linuxfoundation.org"
+          else
+            patch_name="kernel-6.18.patch"
+            commit_msg="kernel: refresh 6.18"
+          fi
+
+          git add -A target/linux package/kernel/linux
+          git commit -s -m "${commit_msg}" -m "${commit_description}
+          ${rc_version}"
+          git format-patch -1 HEAD --binary --stdout > "${GITHUB_WORKSPACE}/${patch_name}"
+          test -s "${GITHUB_WORKSPACE}/${patch_name}"
+          echo "patch_name=${patch_name}" >> "$GITHUB_OUTPUT"
+
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: kernel-6.18
+          PATCH_FILE: ${{ steps.gen_patch.outputs.patch_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$PATCH_FILE" --clobber
+          else
+            gh release create "$TAG" "$PATCH_FILE" \
+              --target "${{ github.sha }}" \
+              --title "Kernel 6.18 refreshed (${PATCH_FILE})" \
+              --notes "Generated from workflow run ${GITHUB_RUN_ID}."
+          fi
